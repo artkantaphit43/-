@@ -742,6 +742,31 @@ module Sketchup
       (@drawn ||= []) << [:points, pts]
     end
 
+    def draw2d(mode, *pts)
+      (@drawn ||= []) << [:draw2d, mode, pts.flatten]
+    end
+
+    def draw_text(pt, text, opts = {})
+      (@texts ||= []) << [pt, text, opts]
+    end
+
+    def texts
+      @texts || []
+    end
+
+    def vpwidth
+      1200
+    end
+
+    def vpheight
+      800
+    end
+
+    # A plan view: 1 px = 10 mm, the origin in the middle.
+    def screen_coords(pt)
+      Geom::Point3d.new(600 + pt.x.to_f * 25.4 / 10.0, 400 - pt.y.to_f * 25.4 / 10.0, 0)
+    end
+
     def pick_helper
       PickHelper.new(pick_paths || [])
     end
@@ -795,6 +820,9 @@ module Sketchup
 end
 
 GL_LINES = 1 unless defined?(GL_LINES)
+GL_LINE_LOOP = 2 unless defined?(GL_LINE_LOOP)
+GL_LINE_STRIP = 3 unless defined?(GL_LINE_STRIP)
+GL_QUADS = 7 unless defined?(GL_QUADS)
 VK_RIGHT = 39
 VK_LEFT = 37
 VK_UP = 38

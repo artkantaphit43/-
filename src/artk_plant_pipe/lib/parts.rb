@@ -323,6 +323,36 @@ module ArtK
         Hdpe.coupler(o)
       end
 
+      # End cap on an open pipe end (1.22.0, for pipe kinds with no cap in
+      # the reference library: PVC, HDPE). Origin = the pipe's end face,
+      # body towards +X. Socket / threaded / electrofusion caps slide over
+      # the last part of the pipe (hub back along −X) and close with a flat
+      # end; butt-weld / butt-fusion caps sit on the end with a short
+      # straight and a dished head.
+      def cap(o)
+        part = Mesh::Part.new
+        origin = [0.0, 0.0, 0.0]
+        back = [-1.0, 0.0, 0.0]
+        case o.style
+        when :socket, :socket_weld, :threaded, :electrofusion, :compression
+          joint_end(part, origin, back, o)
+          r = case o.style
+              when :threaded then o.ro * 1.3
+              when :electrofusion, :compression then Hdpe.body_radius(o)
+              else o.ro + hub_thickness(o)
+              end
+          t = [hub_thickness(o), 0.12 * o.od, 3.0].max
+          part.add(:fitting, M.cylinder(origin, [t, 0.0, 0.0], r, steps: o.steps))
+        else
+          s = [0.12 * o.od, 5.0].max
+          d = 0.25 * o.od
+          part.add(:fitting, M.cylinder(origin, [s, 0.0, 0.0], o.ro, steps: o.steps))
+          part.add(:fitting, M.frustum([s, 0.0, 0.0], [s + d, 0.0, 0.0], o.ro, o.ro * 0.55, steps: o.steps))
+          joint_end(part, origin, back, o)
+        end
+        part
+      end
+
       def flange_pair(o)
         return Hdpe.flange_pair(o) if Hdpe.style?(o)
 

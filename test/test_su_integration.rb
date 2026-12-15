@@ -277,6 +277,12 @@ class TestSuIntegration < Minitest::Test
     Builder.create_run(@model, l_run, @settings)
     Commands.bom
     assert_includes UI.last_html, 'Elbow 90° LR'
+    # 1.22.0: cutting plan + purchase summary tabs, from the same pipes
+    %w[ตารางตัดท่อ ใบสรุปสั่งซื้อ ท่อที่ต้องซื้อ].each { |t| assert_includes UI.last_html, t }
+    plan = CutPlan.plan(Collector.records(@model))
+    assert_equal 1, plan.size
+    assert_operator plan.first.pieces, :>=, 2
+    assert_includes UI.last_html, "#{plan.first.count} ท่อน"
   end
 
   def test_valve_types_all_build

@@ -104,6 +104,26 @@ module ArtK
         best
       end
 
+      # Where a branch run leaves its main pipe (its tee) near pt.
+      # Returns { run:, tr:, local:, world:, tee: } or nil (1.22.0).
+      def branch_point(model, pt, tol: 30.0)
+        best = nil
+        H.active_runs(model).each do |run, tr|
+          od = run.get_attribute(H::DICT, 'od').to_f
+          H.get_json(run, 'tees', []).each do |t|
+            next unless t['at'] && t['main_pid']
+
+            w = H.transform_mm(tr, t['at'])
+            d = Vec.dist(w, pt)
+            r = [od / 2.0, Settings.guess_od(t['main_size'].to_s) / 2.0].max + tol
+            next if d > r || (best && d >= best[:dist])
+
+            best = { run: run, tr: tr, local: t['at'], world: w, tee: t, dist: d }
+          end
+        end
+        best
+      end
+
       # Open end of a run centreline near pt. Returns { run:, tr:, local:, world: }.
       def run_end(model, pt, tol: 30.0)
         H.active_runs(model).each do |run, tr|

@@ -1200,7 +1200,32 @@ module ArtK
         Vec.rotate(Vec.unit(y), Vec.unit(u), angle.to_f)
       end
 
+      # End cap made for the pipe itself (Parts.cap) – the pipe kinds whose
+      # reference library has no cap (PVC, HDPE), 1.22.0.
+      PARAM_CAP = 'pp:cap'
+
+      def place_param_cap(ctx, rec, warnings)
+        at = rec['at']
+        unless ctx[:open_ends].any? { |p| Vec.dist(p, at) <= 1.0 }
+          return warnings << 'ฝาครอบ: ปลายท่อไม่ได้เปิดแล้ว จึงถอดออก (pipe end no longer open – cap removed)'
+        end
+
+        u = open_end_dir(ctx[:cl], at)
+        o = ctx[:opts]
+        spec = ctx[:spec]
+        name = "PP Cap | #{spec_key(spec)} | #{lod_key(ctx)}#{style_key(o)}"
+        inst = place_part(ctx, name, Mesh.frame(at, u, stem_direction(u))) { Parts.cap(o) }
+        finish_piece(ctx, inst, "Cap #{spec.size}", ctx[:mat],
+                     'type' => 'coupling', 'fitting_desc' => 'Cap (ฝาครอบ)',
+                     'end_part' => JSON.generate('key' => PARAM_CAP, 'at' => at, 'angle' => rec['angle'].to_f))
+      rescue StandardError => e
+        warnings << "Cap: #{e.message}"
+        nil
+      end
+
       def place_end_part(ctx, rec, warnings)
+        return place_param_cap(ctx, rec, warnings) if rec['key'] == PARAM_CAP
+
         base = Refs.get(rec['key'])
         return warnings << "ไม่พบอุปกรณ์ในคลัง #{rec['key']} (library part missing)" unless base
 

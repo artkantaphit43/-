@@ -10,7 +10,7 @@ module ArtK
   end
 end
 %w[model_helpers bop_pick migrate builder ref_models ref_builder support_builder collector run_editor picker reports
-   library commands pipe_tool stretch_tool support_tool color_pick_tool api].each do |f|
+   library commands hud pipe_tool stretch_tool support_tool color_pick_tool api].each do |f|
   require File.expand_path("../src/artk_plant_pipe/su/#{f}", __dir__)
 end
 

@@ -80,6 +80,10 @@ older `rev` are rebuilt in place, so every copy in the file updates.
 
 - Library parts fixed to an open pipe end (since 1.6.2) carry `end_part` – JSON with
   `key`, `at` (run mm) and `angle`. They are re-placed on every rebuild.
+  Since 1.22.0 `key` may be `pp:cap` (`Builder::PARAM_CAP`): an end cap made for the
+  pipe itself (`Parts.cap`, for PVC / HDPE whose library has no cap); its instance is
+  `type = coupling`, `fitting_desc = Cap (ฝาครอบ)`. Older versions report it as a missing
+  library part and leave the end open – nothing else changes.
 - `geom` of a pipe holds `a`, `b` and, since 1.6.2, `ea` and `eb` (insertion into the
   fittings). Since 1.13 a pipe bent along a drawn curve also holds `path` – its
   centre-line points from `a` to `b` (run mm); read it with `ModelHelpers.pipe_path`,

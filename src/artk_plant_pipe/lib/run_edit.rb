@@ -55,6 +55,37 @@ module ArtK
         [out, warnings.uniq]
       end
 
+      # A corner moved along an axis (1.22.0, dragged on its arrow): the pipes
+      # square to the move go with it (their other ends move too, and so on),
+      # the pipes along the move stretch – the line keeps its square turns
+      # instead of a sloping leg. Points joined to other runs stay (that
+      # pipe then slopes). Returns [moves, held] – held = points that stayed.
+      def follow_moves(cl, from, delta, locked = [])
+        u = Vec.unit(delta)
+        moved = [from]
+        held = []
+        queue = [from]
+        until queue.empty?
+          p = queue.shift
+          cl.each do |a, b|
+            q = if Vec.dist(a, p) <= TOL then b
+                elsif Vec.dist(b, p) <= TOL then a
+                end
+            next unless q
+            next if (moved + held).any? { |m| Vec.dist(m, q) <= TOL }
+            next if Vec.length(Vec.cross(Vec.unit(Vec.sub(q, p)), u)) < 1e-3 # along the move: stretches
+
+            if locked.any? { |l| Vec.dist(l, q) <= TOL }
+              held << q
+              next
+            end
+            moved << q
+            queue << q
+          end
+        end
+        [moved.map { |p| [p, Vec.add(p, delta)] }, held]
+      end
+
       # Branch / join points: shared with another run.
       def locked_points(data)
         ((data['tees'] || []) + (data['joins'] || [])).map { |t| t['at'] }

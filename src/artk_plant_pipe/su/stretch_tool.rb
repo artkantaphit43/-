@@ -8,6 +8,10 @@ module ArtK
     #                              line (type a distance for an exact value)
     #   Click a corner / elbow   – move that point; the pipes either side and
     #                              the fitting follow
+    #   Click where a branch     – slide the branch (and what branches off
+    #   leaves its main pipe       it) along the main pipe, 1.22.0
+    #   Click an arrow of the    – move along that axis only (1.22.0: the
+    #   point's axis arrows        arrows show on the point under the cursor)
     #   → / ← / ↑                – lock to red / green / blue axis, ↓ unlocks
     #   Esc                      – drop the picked point
     # Valves, supports and library fittings on the run move with it.
@@ -19,6 +23,31 @@ module ArtK
         @model = Sketchup.active_model
         RunEditor.sync_context(@model) if defined?(RunEditor)
         @ip = Sketchup::InputPoint.new
+        reset
+      end
+
+      # ---- dragging from another tool (Draw Pipe: press on a pipe point
+      # and drag, 1.22.0) ----
+
+      attr_reader :target
+
+      def attach(model)
+        @model = model
+        @ip = Sketchup::InputPoint.new
+        reset
+        self
+      end
+
+      # Pick up +hit+ (a pick_point result), optionally locked to +axis+.
+      # False when that point cannot move.
+      def drag(hit, axis = nil)
+        grab(hit)
+        @lock = axis if @grab && axis && hit[:kind] == :node
+        !@grab.nil?
+      end
+
+      def release
+        commit(@target) if @grab && @target
         reset
       end
 
@@ -47,6 +76,11 @@ module ArtK
           view.tooltip = target_tip || ''
           Sketchup.vcb_value = @target ? Sketchup.format_length(H.mm(Vec.dist(@grab[:world], @target))) : ''
         else
+          # on an arrow of the point's axes: that point stays picked
+          if @hover && (@hover_axis = Gizmo.pick(view, @hover[:world], gizmo_axes(@hover), x, y, inner: @hover[:inner].to_f))
+            view.tooltip = 'ลากตามแกนนี้ (move along this axis)'
+            return view.invalidate
+          end
           @ip.pick(view, x, y)
           @hover = @ip.valid? ? pick_point(H.from_pt(@ip.position)) : nil
           view.tooltip = @hover ? hover_tip(@hover) : ''
@@ -58,7 +92,9 @@ module ArtK
         if @grab
           commit(@target) if @target
         elsif @hover
+          axis = @hover_axis
           grab(@hover)
+          @lock = axis if @grab && axis && @grab[:kind] == :node
         else
           UI.beep
         end
@@ -111,6 +147,17 @@ module ArtK
         elsif @hover
           view.draw_points([H.to_pt(@hover[:world])], 14, 4, orange)
         end
+        g = @grab || @hover
+        Gizmo.draw(view, g[:world], gizmo_axes(g), active: @grab ? (@lock || g[:u]) : @hover_axis, inner: g[:inner].to_f) if g
+      end
+
+      # Arrows on a point: a corner moves on X / Y / Z, an end along its
+      # pipe, a branch along its main pipe.
+      def gizmo_axes(h)
+        case h[:kind]
+        when :branch, :end then h[:u] ? [[h[:u], Gizmo::ORANGE]] : []
+        else Gizmo::XYZ
+        end
       end
 
       def getExtents
@@ -121,16 +168,31 @@ module ArtK
 
       # ---- picking (world mm) ----
 
-      # Open end or corner of a run near pt.
+      # Open end, branch point or corner of a run near pt.
       def pick_point(pt)
+        if (b = Picker.branch_point(@model, pt))
+          u = Vec.unit(H.from_vec(H.to_vec(b[:tee]['main_dir']).transform(b[:tr])))
+          return b.merge(kind: :branch, u: u, inner: Settings.guess_od(b[:tee]['main_size'].to_s).to_f / 2.0 + 30.0)
+        end
         e = Picker.run_end(@model, pt, tol: 80.0)
-        return e.merge(kind: :end) if e
+        if e
+          u = Builder.open_end_dir(H.get_json(e[:run], 'cl', []), e[:local])
+          return e.merge(kind: :end, u: u && Vec.unit(H.from_vec(H.to_vec(u).transform(e[:tr]))),
+                         inner: e[:run].get_attribute(H::DICT, 'od').to_f / 2.0 + 30.0)
+        end
 
         n = Picker.run_node(@model, pt)
-        n&.merge(kind: :node)
+        n&.merge(kind: :node, inner: Picker.run_data(n[:run])[:node_tol])
       end
 
       def grab(hit)
+        if hit[:kind] == :branch
+          @grab = hit
+          @bop_on = false
+          @anchor = Sketchup::InputPoint.new(H.to_pt(hit[:world]))
+          @target = nil
+          return status
+        end
         locked = RunEdit.locked_points(RunEditor.data(hit[:run]))
         if locked.any? { |p| Vec.dist(p, hit[:local]) <= RunEdit::TOL }
           UI.beep
@@ -170,7 +232,7 @@ module ArtK
       # move freely (with SketchUp's inference) or along a locked axis.
       def constrain(raw)
         o = @grab[:world]
-        dir = @lock || (@grab[:kind] == :end ? @grab[:u] : nil)
+        dir = @grab[:kind] == :branch ? @grab[:u] : (@lock || (@grab[:kind] == :end ? @grab[:u] : nil))
         return raw unless dir
 
         Vec.add(o, Vec.scale(dir, Vec.dot(Vec.sub(raw, o), dir)))
@@ -178,13 +240,26 @@ module ArtK
 
       def commit(target)
         g = @grab
+        if g[:kind] == :branch
+          ok, warnings = RunEditor.slide_branch(@model, g[:run], g[:local], Vec.sub(target, g[:world]))
+          Commands.show_warnings(warnings, ok ? "เลื่อนท่อแยก #{g[:run].name} ตามท่อหลักแล้ว" : 'เลื่อนไม่ได้')
+          return reset
+        end
         if g[:kind] == :end && !@lock && Vec.dot(Vec.sub(target, g[:other]), g[:u]) < MIN_LEN
           UI.beep
           Sketchup.status_text = 'หดท่อจนสั้นเกินไป (pipe would be too short)'
           return
         end
         to = H.transform_mm(g[:tr].inverse, target)
-        ok, warnings = RunEditor.apply(@model, g[:run], [[g[:local], to]])
+        moves = [[g[:local], to]]
+        held = []
+        if g[:kind] == :node && @lock
+          # along an arrow: the square legs go with the corner (1.22.0)
+          data = RunEditor.data(g[:run])
+          moves, held = RunEdit.follow_moves(data['cl'], g[:local], Vec.sub(to, g[:local]), RunEdit.locked_points(data))
+        end
+        ok, warnings = RunEditor.apply(@model, g[:run], moves)
+        warnings += ['ท่อช่วงที่ต่อกับแนวท่ออื่นเอียงตาม (a pipe joined to another run now slopes)'] if ok && !held.empty?
         Commands.show_warnings(warnings, ok ? "ยืด/ย้ายท่อ #{g[:run].name} แล้ว (pipe edited)" : 'ย้ายไม่ได้')
         reset
       rescue StandardError => e
@@ -198,6 +273,7 @@ module ArtK
         @grab = nil
         @target = nil
         @hover = nil
+        @hover_axis = nil
         @lock = nil
         @anchor = Sketchup::InputPoint.new
         status
@@ -216,13 +292,19 @@ module ArtK
       end
 
       def hover_tip(h)
-        h[:kind] == :end ? "ปลายท่อ #{h[:run].name} – คลิกเพื่อยืด/หด" : "มุมท่อ #{h[:run].name} – คลิกเพื่อย้าย"
+        case h[:kind]
+        when :end then "ปลายท่อ #{h[:run].name} – คลิกเพื่อยืด/หด"
+        when :branch then "จุดแยก #{h[:run].name} – คลิกเพื่อเลื่อนไปตามท่อหลัก (SLIDE ON MAIN PIPE)"
+        else "มุมท่อ #{h[:run].name} – คลิกเพื่อย้าย (ลูกศร = ตามแกน)"
+        end
       end
 
       def target_tip
         return nil unless @target
 
         d = Vec.dist(@grab[:world], @target)
+        return "เลื่อนตามท่อหลัก #{Vec.dot(Vec.sub(@target, @grab[:world]), @grab[:u]).round} mm" if @grab[:kind] == :branch
+
         if @grab[:kind] == :end && !@lock
           s = Vec.dot(Vec.sub(@target, @grab[:world]), @grab[:u])
           len = Vec.dot(Vec.sub(@target, @grab[:other]), @grab[:u])
@@ -235,10 +317,13 @@ module ArtK
       def status
         Sketchup.status_text =
           if @grab
-            @grab[:kind] == :end ? 'ลากตามแนวท่อแล้วคลิก หรือพิมพ์ระยะที่จะยืด | ลูกศรล็อกแกน | Esc ยกเลิก' :
-              'คลิกตำแหน่งใหม่ของมุมท่อ หรือพิมพ์ระยะ | ลูกศรล็อกแกน | Esc ยกเลิก'
+            case @grab[:kind]
+            when :end then 'ลากตามแนวท่อแล้วคลิก หรือพิมพ์ระยะที่จะยืด | ลูกศรล็อกแกน | Esc ยกเลิก'
+            when :branch then 'เลื่อนท่อแยกไปตามท่อหลัก แล้วคลิก หรือพิมพ์ระยะ | Esc ยกเลิก'
+            else 'คลิกตำแหน่งใหม่ของมุมท่อ หรือพิมพ์ระยะ | ลูกศรล็อกแกน | Esc ยกเลิก'
+            end
           else
-            'ยืด/ย้ายท่อ: คลิกปลายท่อ (ยืด/หด) หรือมุมท่อ (ย้าย)'
+            'ยืด/ย้ายท่อ: คลิกปลายท่อ (ยืด/หด) มุมท่อ (ย้าย – ลูกศร = ตามแกน) หรือจุดแยก (เลื่อนตามท่อหลัก)'
           end
       end
     end

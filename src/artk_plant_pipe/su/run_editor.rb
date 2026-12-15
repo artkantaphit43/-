@@ -84,6 +84,229 @@ module ArtK
         true
       end
 
+      # ---- branch slid along its main pipe (1.22.0) ----
+      #
+      # The branch that leaves a main pipe at +tee_at+ (run-local) moves by
+      # +d+ (world mm, along the main) with everything on it – valves,
+      # hangers, end fittings – and every run branching off it in turn.
+      # The tee stays on the same straight of the main pipe, clear of its
+      # fittings and of the other branches. Returns [ok, warnings].
+      def slide_branch(model, run, tee_at, d)
+        all = Collector.all_runs(model)
+        tr_of = all.to_h
+        tee = H.get_json(run, 'tees', []).find { |t| Vec.dist(t['at'], tee_at) <= TOL }
+        return [false, ['ไม่พบจุดแยกท่อ (branch tee not found)']] unless tee
+
+        main, main_tr = all.find { |r, _| r.persistent_id == tee['main_pid'] }
+        return [false, ['ไม่พบท่อหลักของจุดแยกนี้ (main pipe not found)']] unless main
+
+        tree = branch_tree(all, run, main)
+        return [false, ['แนวท่อนี้ (หรือท่อที่แยกจากมัน) ต่อกับท่ออื่นอีกจุด – เลื่อนทั้งชุดไม่ได้ ' \
+                        '(connected elsewhere too)']] unless tree
+
+        world_at = H.transform_mm(tr_of[run], tee_at)
+        new_main = H.transform_mm(main_tr.inverse, Vec.add(world_at, d))
+        err = slide_check(model, all, main, new_main, tree)
+        return [false, [err]] if err
+
+        model.start_operation('Plant Piping: เลื่อนท่อแยก', true)
+        warnings = []
+        tree.each do |r|
+          inv = tr_of[r].inverse
+          dl = Vec.sub(H.transform_mm(inv, d), H.transform_mm(inv, [0.0, 0.0, 0.0]))
+          shift_run!(r, dl)
+          warnings.concat(Builder.render(model, r, Builder.run_settings(r)).map { |w| "#{r.name}: #{w}" })
+        end
+        model.commit_operation
+        SupportBuilder.notify_changed(model, tree)
+        [true, warnings.uniq]
+      rescue StandardError
+        model.abort_operation
+        raise
+      end
+
+      # +run+ and the runs branching off it (and off those), as long as none
+      # of them is tied to anything else than that tree and +run+'s main.
+      def branch_tree(all, run, main)
+        tree = [run]
+        loop do
+          pids = tree.map(&:persistent_id)
+          more = all.map(&:first).reject { |r| tree.include?(r) || r == main }.select do |r|
+            (H.get_json(r, 'tees', []) + H.get_json(r, 'joins', [])).any? { |t| pids.include?(t['main_pid']) }
+          end
+          break if more.empty?
+
+          tree.concat(more)
+        end
+        pids = tree.map(&:persistent_id)
+        ok = tree.all? do |r|
+          (H.get_json(r, 'tees', []) + H.get_json(r, 'joins', [])).all? do |t|
+            pids.include?(t['main_pid']) || (r == run && t['main_pid'] == main.persistent_id)
+          end
+        end
+        own = H.get_json(run, 'tees', []).count { |t| t['main_pid'] == main.persistent_id } +
+              H.get_json(run, 'joins', []).count { |t| t['main_pid'] == main.persistent_id }
+        ok && own == 1 ? tree : nil
+      end
+
+      # Why the tee cannot sit at +at+ (main-local) on +main+, or nil.
+      def slide_check(model, all, main, at, tree)
+        cl = H.get_json(main, 'cl', [])
+        i = RunEdit.segment_index(cl, at)
+        return 'จุดแยกต้องอยู่บนท่อหลักช่วงเดิม (the tee must stay on the main pipe)' unless i
+
+        spec = Builder.run_spec(main)
+        rs = Builder.run_settings(main)
+        c = Builder.tee_c_for(spec, rs)
+        ends = Collector.open_ends(cl)
+        cl[i].each do |p|
+          room = c + (ends.any? { |q| Vec.dist(q, p) <= TOL } ? 0.0 : Builder.elbow_take_for(spec, rs, 90.0)) + 10.0
+          next if Vec.dist(p, at) >= room
+
+          return "ชิดข้อต่อ/ปลายท่อหลักเกินไป (ต้องห่าง ≥ #{room.round} มม.)"
+        end
+        main_tr = all.to_h[main]
+        all.each do |r, tr|
+          next if tree.include?(r)
+
+          H.get_json(r, 'tees', []).each do |t|
+            next unless t['main_pid'] == main.persistent_id
+
+            q = H.transform_mm(main_tr.inverse, H.transform_mm(tr, t['at']))
+            next if Vec.dist(q, at) >= 2 * c + 10.0
+
+            return "ชิดท่อแยก #{r.name} เกินไป (ต้องห่าง ≥ #{(2 * c + 10).round} มม.)"
+          end
+        end
+        nil
+      end
+
+      # Every point of +run+'s data moved by +dl+ (run-local mm).
+      def shift_run!(run, dl)
+        before = data(run)
+        out = RunEdit.deep_copy(before)
+        out['cl'] = before['cl'].map { |a, b| [Vec.add(a, dl), Vec.add(b, dl)] }
+        %w[valves supports end_parts].each { |k| out[k].each { |rec| RunEdit.shift(rec, dl) } }
+        store(run, out)
+        %w[tees joins].each do |k|
+          H.set_json(run, k, before[k].map { |t| t.merge('at' => Vec.add(t['at'], dl)) })
+        end
+        smooth = H.get_json(run, 'smooth', [])
+        H.set_json(run, 'smooth', smooth.map { |p| Vec.add(p, dl) }) unless smooth.empty?
+      end
+
+      # ---- deleting a point (1.22.0) ----
+      #
+      # A corner taken out: the two pipes either side become one straight
+      # from neighbour to neighbour (things on them are put onto it). An
+      # open end taken out: its last pipe goes, the line ends at the point
+      # before. Points joined to another run stay. Returns [ok, warnings].
+      def remove_point(model, run, at)
+        d = data(run)
+        if RunEdit.locked_points(d).any? { |p| Vec.dist(p, at) <= TOL }
+          return [false, ['จุดนี้ต่อกับแนวท่ออื่นอยู่ ลบไม่ได้ (connected to another run)']]
+        end
+
+        cl = d['cl']
+        idx = cl.each_index.select { |i| cl[i].any? { |p| Vec.dist(p, at) <= TOL } }
+        out = RunEdit.deep_copy(d)
+        case idx.size
+        when 1 # an open end: its pipe goes
+          return [false, ['ท่อนี้มีช่วงเดียว – ลบทั้งเส้นด้วย Shift+Delete']] if cl.size == 1
+
+          gone = cl[idx.first]
+          keep = gone.find { |p| Vec.dist(p, at) > TOL }
+          out['cl'] = cl.reject.with_index { |_, i| i == idx.first }
+          remap = ->(p) { RunEdit.segment_index([gone], p) && !RunEdit.segment_index(out['cl'], p) ? :drop : p }
+          moved_end = keep
+        when 2 # a corner: one straight from neighbour to neighbour
+          sa = cl[idx[0]]
+          sb = cl[idx[1]]
+          a = sa.find { |p| Vec.dist(p, at) > TOL }
+          b = sb.find { |p| Vec.dist(p, at) > TOL }
+          return [false, ['ท่อสองข้างย้อนทับกัน ลบมุมนี้ไม่ได้']] if Vec.dist(a, b) < TOL
+
+          out['cl'] = cl.each_with_index.filter_map do |seg, i|
+            next if i == idx[1]
+
+            i == idx[0] ? [a, b] : seg
+          end
+          u = Vec.unit(Vec.sub(b, a))
+          len = Vec.dist(a, b)
+          remap = lambda do |p|
+            if RunEdit.segment_index([sa], p) then Vec.add(a, Vec.scale(u, [Vec.dist(a, p), len].min))
+            elsif RunEdit.segment_index([sb], p) then Vec.sub(b, Vec.scale(u, [Vec.dist(b, p), len].min))
+            else p
+            end
+          end
+          moved_end = nil
+        else
+          return [false, ['จุดแยกสามทาง/สี่ทางในแนวเดียวกัน ลบไม่ได้ (junction)']]
+        end
+        smooth = H.get_json(run, 'smooth', []).reject { |p| Vec.dist(p, at) <= TOL }
+
+        model.start_operation('Plant Piping: ลบจุด', true)
+        warnings = []
+        valves = valve_instances(run)
+        keep_v = []
+        out['valves'].each_with_index do |rec, i|
+          to = remap.call(rec['at'])
+          if to == :drop
+            valves[i].erase!
+            warnings << 'วาล์วบนท่อที่ลบถูกลบด้วย (valve on the removed pipe deleted)'
+            next
+          end
+          if rec['dir'] && !Vec.dist(to, rec['at']).zero?
+            seg = out['cl'][RunEdit.segment_index(out['cl'], to) || 0]
+            w = Vec.unit(Vec.sub(seg[1], seg[0]))
+            rec['dir'] = Vec.dot(rec['dir'], w) >= 0 ? w : Vec.scale(w, -1.0)
+          end
+          rec['at'] = to
+          keep_v << rec
+        end
+        out['valves'] = keep_v
+        out['supports'] = out['supports'].filter_map do |rec|
+          to = remap.call(rec['at'])
+          if to == :drop
+            warnings << 'ซัพพอร์ตบนท่อที่ลบถูกลบด้วย (support removed)'
+            next
+          end
+
+          RunEdit.shift(rec, Vec.sub(to, rec['at']))
+          rec
+        end
+        # a cap / faucet on the end taken out goes to the new end
+        moved_end = nil unless moved_end && Collector.open_ends(out['cl']).any? { |q| Vec.dist(q, moved_end) <= TOL }
+        out['end_parts'].each { |rec| rec['at'] = moved_end.dup if moved_end && Vec.dist(rec['at'], at) <= TOL }
+        store(run, out)
+        H.set_json(run, 'smooth', smooth)
+        warnings += Builder.render(model, run, Builder.run_settings(run))
+        warnings += branch_warnings(model, run)
+        model.commit_operation
+        SupportBuilder.notify_changed(model, [run])
+        [true, warnings.uniq]
+      rescue StandardError
+        model.abort_operation
+        raise
+      end
+
+      # The whole run deleted (Shift+Delete in the Draw Pipe tool); runs
+      # that branched off it are told. Returns warnings.
+      def delete_run(model, run)
+        name = run.name
+        pid = run.persistent_id
+        model.start_operation('Plant Piping: ลบทั้งเส้น', true)
+        run.erase!
+        model.commit_operation
+        orphans = Collector.all_runs(model).map(&:first).select do |r|
+          (H.get_json(r, 'tees', []) + H.get_json(r, 'joins', [])).any? { |t| t['main_pid'] == pid }
+        end
+        orphans.map { |r| "#{r.name}: ท่อหลัก #{name} ถูกลบ – ข้อต่อที่จุดแยกยังอยู่ (main pipe deleted)" }
+      rescue StandardError
+        model.abort_operation
+        raise
+      end
+
       # Writes edited data (RunEdit's) back onto +run+ and its pieces.
       def store(run, after)
         H.set_json(run, 'cl', after['cl'])

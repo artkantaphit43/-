@@ -1,9 +1,9 @@
 # Handoff – Plant Piping TH (SketchUp extension)
 
 Summary of the previous chat so a new session can continue. Repo `artkantaphit43/-`,
-branch `claude/sketchup-water-plumbing-plugin-d83v6f`, current version **1.21.4**
-(`dist/artk_plant_pipe-1.21.4.rbz`) + ปลั๊กอินแยก **Steel Supports TH 2.5.2**
-(`dist/artk_steel_support-2.5.2.rbz`, `src/artk_steel_support/`, docs/STEEL_SUPPORTS.md). Tests: `rake test` (365 runs, all green; ในเครื่อง cloud ไม่มีคำสั่ง rake → `ruby -Itest -e 'Dir["test/test_*.rb"].sort.each{|f| require "./"+f}'`).
+branch `claude/sketchup-water-plumbing-plugin-d83v6f`, current version **1.22.0**
+(`dist/artk_plant_pipe-1.22.0.rbz`) + ปลั๊กอินแยก **Steel Supports TH 2.5.2**
+(`dist/artk_steel_support-2.5.2.rbz`, `src/artk_steel_support/`, docs/STEEL_SUPPORTS.md). Tests: `rake test` (400 runs, all green; ในเครื่อง cloud ไม่มีคำสั่ง rake → `ruby -Itest -e 'Dir["test/test_*.rb"].sort.each{|f| require "./"+f}'`).
 
 **1.11.0 รวมทุก branch ของปลั๊กอินนี้ไว้ที่ branch นี้แล้ว** (งานจากแชตอื่นที่แยกออกจาก 1.6.0):
 **1.6.1** (`dist/artk_plant_pipe-1.6.1.rbz`, branch `claude/sketchup-pipe-end-center-fm0hq9`) = 1.6.0 + ปลายท่อเปิดมีกลุ่ม
@@ -323,3 +323,18 @@ piping (GI/เหล็ก), FITTING_PVC, Schedule_40, VALVEDATABASE, water mete
 ## โครงสร้างโค้ด
 `src/artk_plant_pipe/lib` (Ruby ล้วน, ทดสอบได้), `su/` (SketchUp: builder, ref_builder, ref_models,
 ref_browser, pipe_tool …), `ui/` (settings.html, library.html), `test/` (minitest + su_stub), `tools/`.
+- **Plant Piping 1.22.0 – เมนูบนจอ ลากแก้ ตารางตัดท่อ** (ผู้ใช้ส่งคลิป "Pipe Generator" ของเพจ Sketchup HOME: "อยากให้ปรับปลั๊กอินเป็นแบบนี้ แต่เหลือหน้าแคทตาล็อกไว้ให้ด้วย"):
+  - `lib/quick_menu.rb` (QuickMenu: layout + hit test ล้วน) + `su/hud.rb` (Hud วาด, Gizmo ลูกศรแกน) – แถบมุมซ้ายบนใน Draw Pipe
+    (ชนิด·ขนาด, 45°, ท้องท่อ, ดราฟ, ตั้งค่า, คลังอุปกรณ์ = RefBrowser คงไว้, ถอดวัสดุ) + เมนูข้างจุด (Tab / ▾):
+    ชนิดท่อ 8 แบบ, ขนาด, แท็ก (presets), ปลายท่อ (ฝาครอบ/ก๊อก/หน้าแปลนบอด), เสร็จ. เปลี่ยนชนิดตอนมีจุดเดียว = เริ่มใหม่ที่จุดเดิม
+    (ปลายท่อขนาดอื่น → :reduce), ตอนมี ≥ 2 จุด = finish เส้นเดิมแล้ว start_run จากจุดสุดท้าย (Reducer ตรงนั้น).
+    คลิกบนเมนูไม่วาด/ไม่จบเส้น (double-click ด้วย), Esc ปิดเมนูก่อน, คลิกในโมเดลปิดเมนู.
+  - `Parts.cap` + `Builder::PARAM_CAP = 'pp:cap'` (end_part ที่สร้างตามท่อ) · `QuickMenu.endings(spec)`.
+  - ลาก: PipeTool กดค้างบน `StretchTool#pick_point` (ปลาย/มุม/จุดแยก) แล้วขยับ ≥ 6 px (MK_LBUTTON) → ใช้ StretchTool
+    (`attach/drag/release`) · กดบนลูกศร (Gizmo, เริ่มนอก node_tol) = ลากตามแกน ไม่เริ่มเส้น · ปลายท่อไม่มีลูกศรใน PipeTool.
+  - `Picker.branch_point` + `RunEditor.slide_branch` (เลื่อนท่อแยกทั้งชุดตามท่อหลัก, `branch_tree`, `slide_check` ห่างข้อต่อ/ปลาย/ท่อแยกอื่น) ·
+    `RunEdit.follow_moves` (ย้ายมุมตามแกน → ขาที่ตั้งฉากตามไป) · `RunEditor.remove_point` / `delete_run` (Delete / Shift+Delete / คลิกขวา `getMenu`).
+  - `lib/cut_plan.rb` (best-fit decreasing, kerf 3 มม., เศษ ≥ 300 มม. ใช้ได้, ท่อยาวเกินท่อน = ท่อนเต็ม + ส่วนที่เหลือ) ·
+    BOM มี 3 แท็บ (`Reports.tabs/cut_plan_html/purchase_html`), CSV ต่อท้ายตารางตัด.
+  - เทสต์ใหม่: test_cut_plan (9), test_quick_menu (11), test_drag_edit (16) – รวม 400 runs เขียว. ยังไม่ได้ลองใน SketchUp จริง
+    (draw2d/draw_text options, MK_LBUTTON drag, VK_DELETE ถึง tool หรือไม่ – มีคลิกขวาแทน).

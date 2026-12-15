@@ -12,6 +12,11 @@ module ArtK
     #   Shift (hold)     – lock the current direction
     #   Backspace        – remove the last point
     #   Double-click / Enter – finish the run,  Esc – cancel
+    #   Tab / ▾ / the bar – on-screen menu (QuickMenu, 1.22.0): pipe kind,
+    #                      size, tags; part-way = a reducer there; on a
+    #                      pipe end: cap / faucet / blind flange
+    #   Drag a pipe point – move it (an end along its pipe, a corner, a
+    #                      branch along the main pipe), 1.22.0
     #
     # Design aids
     # * 45° snapping in plan (standard 90°/45° fittings only) and clean
@@ -25,6 +30,9 @@ module ArtK
     #   centreline points.
     class PipeTool
       H = ModelHelpers
+      LBUTTON = defined?(MK_LBUTTON) ? MK_LBUTTON : 1
+      DELETE_KEY = defined?(VK_DELETE) ? VK_DELETE : 46
+      DRAG_PX = 6
 
       class << self
         attr_accessor :active
@@ -59,7 +67,16 @@ module ArtK
         @model.active_view.invalidate
       end
 
-      def onCancel(_reason, view)
+      def onCancel(reason, view)
+        if @dragger
+          @dragger = nil
+          reset_state
+          return view.invalidate
+        end
+        if @menu && reason.zero?
+          @menu = nil
+          return view.invalidate
+        end
         reset_state
         update_status
         view.invalidate
@@ -69,7 +86,23 @@ module ArtK
         true
       end
 
-      def onMouseMove(_flags, x, y, view)
+      def onMouseMove(flags, x, y, view)
+        # dragging a pipe point (pressed on it and moved, 1.22.0)
+        return @dragger.onMouseMove(flags, x, y, view) if @dragger
+        return begin_drag(flags, x, y, view) if drag_started?(flags, x, y)
+
+        # the on-screen menu (QuickMenu) takes the mouse over it
+        @hud = hud_buttons(view)
+        if (@hud_hover = QuickMenu.hit(@hud, x, y))
+          view.tooltip = @hud_hover.tip.to_s
+          return view.invalidate
+        end
+        # on an arrow of the point's axes: that point stays picked
+        if @points.empty? && @gizmo && (@gizmo_axis = Gizmo.pick(view, @gizmo[:world], gizmo_axes(@gizmo), x, y,
+                                                                    inner: @gizmo[:inner].to_f))
+          view.tooltip = 'ลากลูกศรเพื่อย้ายตามแกนนี้ (drag along this axis)'
+          return view.invalidate
+        end
         if @points.empty?
           @ip.pick(view, x, y)
         else
@@ -85,15 +118,40 @@ module ArtK
         elsif @cursor && (@hover = end_target(H.from_pt(@ip.position)))
           @cursor = @hover[:point] # snap to the Center of that pipe end
         end
+        @gizmo = @points.empty? && @ip.valid? ? drag_point(H.from_pt(@ip.position)) : nil
         view.tooltip = hover_tip || @ip.tooltip
         update_vcb
         view.invalidate
       end
 
-      def onLButtonDown(_flags, _x, _y, view)
+      def onLButtonUp(_flags, _x, _y, view)
+        @press = nil
+        return unless @dragger
+
+        d = @dragger
+        @dragger = nil
+        d.release
+        reset_state
+        update_status
+        view.invalidate
+      end
+
+      def onLButtonDown(_flags, x, y, view)
+        @hud ||= hud_buttons(view)
+        if (b = QuickMenu.hit(@hud, x, y))
+          hud_click(b, view)
+          return view.invalidate
+        end
+        @menu = nil # a click in the model closes the menu
+        if @points.empty? && @gizmo && @gizmo_axis
+          # an arrow is for dragging the point along it, not a start
+          @press = { x: x, y: y, hit: @gizmo, axis: @gizmo_axis }
+          return view.invalidate
+        end
         return unless @cursor
 
         if @points.empty?
+          @press = { x: x, y: y, hit: @gizmo, axis: nil }
           start_run(@cursor)
         else
           return if Vec.dist(@cursor, @points.last) < 1.0
@@ -116,7 +174,12 @@ module ArtK
         view.invalidate
       end
 
-      def onLButtonDoubleClick(_flags, _x, _y, view)
+      def onLButtonDoubleClick(_flags, x, y, view)
+        # a second quick click on the menu is a click on it, not "finish"
+        if (b = QuickMenu.hit(@hud || [], x, y))
+          hud_click(b, view)
+          return view.invalidate
+        end
         finish(view)
       end
 
@@ -125,6 +188,7 @@ module ArtK
       end
 
       def onUserText(text, view)
+        return @dragger.onUserText(text, view) if @dragger
         return if @points.empty? || @cursor.nil?
 
         len = begin
@@ -157,8 +221,12 @@ module ArtK
         view.invalidate
       end
 
-      def onKeyDown(key, _repeat, _flags, view)
+      def onKeyDown(key, repeat, flags, view)
+        return @dragger.onKeyDown(key, repeat, flags, view) if @dragger
+
+        @shift_down = true if key == CONSTRAIN_MODIFIER_KEY
         case key
+        when DELETE_KEY then delete_here(view)
         when VK_RIGHT then toggle_axis([1.0, 0.0, 0.0])
         when VK_LEFT then toggle_axis([0.0, 1.0, 0.0])
         when VK_UP then toggle_axis([0.0, 0.0, 1.0])
@@ -168,6 +236,8 @@ module ArtK
             @axis = Vec.unit(Vec.sub(@cursor, @points.last))
             @shift_lock = true
           end
+        when 9 # Tab: the menu (pipe kind / size / tag / pipe end)
+          toggle_menu(view)
         when 8 # Backspace
           @points.pop
           @start_link = nil if @points.empty?
@@ -181,6 +251,7 @@ module ArtK
       end
 
       def onKeyUp(key, _repeat, _flags, view)
+        @shift_down = false if key == CONSTRAIN_MODIFIER_KEY
         return false unless key == CONSTRAIN_MODIFIER_KEY && @shift_lock
 
         @axis = nil
@@ -210,6 +281,13 @@ module ArtK
           view.draw_points([H.to_pt(@hover[:point])], 14, 4, Sketchup::Color.new(255, 140, 0))
         end
         draw_readout(view)
+        if @dragger
+          @dragger.draw(view)
+        elsif @gizmo && @points.empty?
+          Gizmo.draw(view, @gizmo[:world], gizmo_axes(@gizmo), active: @gizmo_axis, inner: @gizmo[:inner].to_f)
+        end
+        @hud = hud_buttons(view)
+        Hud.draw(view, @hud, hover: @hud_hover)
       end
 
       def getExtents
@@ -245,6 +323,11 @@ module ArtK
         @hover = nil
         @rest = nil
         @bop_base = nil
+        @start_raw = nil
+        @menu = nil
+        @press = nil
+        @gizmo = nil
+        @gizmo_axis = nil
         @ip.clear
         @anchor.clear
         load_settings
@@ -441,7 +524,7 @@ module ArtK
         elsif @hover[:kind] == :append
           rs = Builder.run_settings(@hover[:run])
           if same_spec?(rs)
-            "ต่อท่อ (continue) #{@hover[:run].name}"
+            "ต่อท่อ (continue) #{@hover[:run].name} · คลิกแล้ว ▾/Tab = ฝาครอบ ก๊อก หรือเปลี่ยนขนาด"
           else
             "ต่อท่อ + Reducer #{rs['size']} → #{@spec.size} (new run)"
           end
@@ -460,6 +543,7 @@ module ArtK
 
       def start_run(pt)
         @bop_base = nil
+        @start_raw = pt
         link = link_at(pt)
         if link
           # A different size/material selected → reducer + new run;
@@ -749,6 +833,264 @@ module ArtK
         UI.messagebox("Plant Piping – ข้อควรตรวจสอบ (review):\n\n• #{shown.join("\n• ")}#{more}")
       end
 
+      # ---------- dragging pipe points (1.22.0) ----------
+      #
+      # Press on a pipe end / corner / branch point and drag: it moves like
+      # with the Stretch tool (an end along its pipe, a corner anywhere or
+      # along the arrow pressed, a branch along its main pipe), released =
+      # done. A click without dragging still starts a line there.
+
+      def dragger
+        @picker ||= StretchTool.new.attach(@model)
+      end
+
+      # Arrows here: on corners (X / Y / Z) and branch points (along the
+      # main) – an open end is dragged along its pipe without one, so a
+      # click beside it still starts a line.
+      def gizmo_axes(h)
+        h[:kind] == :end ? [] : dragger.gizmo_axes(h)
+      end
+
+      # A pipe point that can be dragged near +pt+ (world mm), or nil.
+      def drag_point(pt)
+        dragger.pick_point(pt)
+      rescue StandardError
+        nil
+      end
+
+      def drag_started?(flags, x, y)
+        @press && @press[:hit] && (flags & LBUTTON) != 0 &&
+          Math.hypot(x - @press[:x], y - @press[:y]) >= DRAG_PX * Hud.scale
+      end
+
+      def begin_drag(flags, x, y, view)
+        hit = @press[:hit]
+        axis = @press[:axis]
+        reset_state # the line started by the press is dropped
+        d = StretchTool.new.attach(@model)
+        if d.drag(hit, axis)
+          @dragger = d
+          d.onMouseMove(flags, x, y, view)
+        else
+          UI.beep
+        end
+        view.invalidate
+      end
+
+      # Delete: the end fitting on a pipe end, else the point (a corner
+      # becomes one straight, an end loses its last pipe); Shift+Delete: the
+      # whole line under the cursor.
+      def delete_here(view)
+        return UI.beep unless @points.empty?
+
+        target = @gizmo
+        target ||= { kind: :pipe, run: @hover[:hit][:run] } if @hover && @hover[:kind] == :tee
+        return UI.beep unless target
+
+        warnings, msg =
+          if @shift_down
+            [RunEditor.delete_run(@model, target[:run]), 'ลบทั้งเส้นแล้ว']
+          elsif target[:kind] == :end && (part = end_part_at(target[:run], target[:local]))
+            @model.start_operation('Plant Piping: Remove End Part', true)
+            part.erase!
+            @model.commit_operation
+            [[], 'ถอดของที่ปลายท่อออกแล้ว']
+          elsif %i[end node].include?(target[:kind])
+            ok, w = RunEditor.remove_point(@model, target[:run], target[:local])
+            [w, ok ? 'ลบจุดแล้ว' : 'ลบจุดไม่ได้']
+          else
+            return UI.beep
+          end
+        Commands.show_warnings(warnings, msg)
+        reset_state
+        view.invalidate
+      rescue StandardError => e
+        UI.messagebox("Plant Piping: ลบไม่สำเร็จ\n#{e.message}")
+      end
+
+      def end_part_at(run, at)
+        run.entities.find do |e|
+          H.instance?(e) && (s = e.get_attribute(H::DICT, 'end_part')) && Vec.dist(JSON.parse(s)['at'], at) <= 1.0
+        end
+      end
+
+      # Right-click on a pipe point / pipe: the same as the keys.
+      def getMenu(menu, _flags = nil, _x = nil, _y = nil, view = nil)
+        view ||= @model.active_view
+        target = @points.empty? && @gizmo
+        if target && %i[end node].include?(target[:kind])
+          menu.add_item('ลบจุดนี้ (Delete)') { @shift_down = false; delete_here(view) }
+        end
+        run = target ? target[:run] : (@hover && @hover[:kind] == :tee && @hover[:hit][:run])
+        menu.add_item('ลบทั้งเส้น (Shift+Delete)') { @shift_down = true; delete_here(view); @shift_down = false } if run && @points.empty?
+        menu.add_item('เมนูท่อ (Tab)') { toggle_menu(view); view.invalidate }
+        true
+      end
+      public :getMenu
+
+      # ---------- on-screen menu (1.22.0) ----------
+
+      # Bar + the ▾ handle at the point being drawn from + the menu if open.
+      def hud_buttons(view)
+        s = Hud.scale
+        list = QuickMenu.bar(@settings, scale: s)
+        if (h = handle_button(view, s))
+          list << h
+        end
+        return list unless @menu
+
+        list + QuickMenu.grid(@settings, anchor: @menu, view: view_size(view), scale: s,
+                                         presets: @presets || [], endings: menu_endings, ended: !end_part_here.nil?)
+      rescue StandardError => e
+        puts "Plant Piping menu: #{e.message}"
+        []
+      end
+
+      def view_size(view)
+        [view.respond_to?(:vpwidth) ? view.vpwidth : 1200, view.respond_to?(:vpheight) ? view.vpheight : 800]
+      end
+
+      def screen_of(view, mm)
+        sc = view.screen_coords(H.to_pt(mm))
+        [sc.x.to_f, sc.y.to_f]
+      end
+
+      # Small ▾ beside the point the line goes on from: opens the menu there.
+      def handle_button(view, s)
+        return nil if @points.empty?
+
+        x, y = screen_of(view, @points.last)
+        size = (22 * s).round
+        QuickMenu::Button.new(id: [:handle], label: '▾', x: x - (34 * s).round, y: y - (34 * s).round, w: size, h: size,
+                              on: !@menu.nil?, kind: :button,
+                              tip: @points.size == 1 && open_end_start? ? 'เมนู: เปลี่ยนท่อ / ฝาครอบ ก๊อก ที่ปลายท่อนี้ (Tab)' :
+                                     'เมนู: เปลี่ยนชนิด/ขนาดท่อตรงจุดนี้ (Tab)')
+      end
+
+      def toggle_menu(view, at = nil)
+        if @menu
+          @menu = nil
+          return
+        end
+        @presets = H.load_presets
+        @menu = if at then at
+                elsif @points.empty? then [(8 * Hud.scale).round, (24 * Hud.scale).round]
+                else screen_of(view, @points.last)
+                end
+      end
+
+      def hud_click(b, view)
+        case b.id[0]
+        when :menu then toggle_menu(view, [b.x, b.y + b.h - (18 * Hud.scale).round])
+        when :handle then toggle_menu(view, screen_of(view, @points.last))
+        when :done then @menu = nil
+        when :snap45 then set_pref('snap45', !@settings['snap45'])
+        when :bop then set_pref('elevation_ref', @settings['elevation_ref'] == 'bop' ? 'cl' : 'bop')
+        when :draft then set_pref('draft', !@settings['draft'])
+        when :settings then SettingsDialog.show
+        when :library then RefBrowser.show
+        when :bom then Commands.bom
+        when :type then change_spec(QuickMenu.apply_type(@settings, b.id[1], b.id[2]), view)
+        when :size then change_spec(QuickMenu.apply_size(@settings, b.id[1]), view)
+        when :preset
+          q = (@presets || [])[b.id[1]]
+          change_spec(Settings.use_preset(@settings, q), view) if q
+        when :ending then put_end(b.id[1], view)
+        when :unend then remove_end(view)
+        end
+        update_status
+      rescue StandardError => e
+        UI.messagebox("Plant Piping: #{e.message}")
+      end
+
+      # A drawing preference (45°, underside, draft): saved for next time,
+      # used by this line right away – the pipe being continued stays its own.
+      def set_pref(key, value)
+        saved = H.save_settings(H.load_settings.merge(key => value))
+        @settings[key] = saved[key]
+        SettingsDialog.refresh if defined?(SettingsDialog)
+      end
+
+      # Another pipe kind / size / tag picked in the menu:
+      # * before the first click – simply the pipe drawn next;
+      # * on the first point – the line starts there as that pipe (from a
+      #   pipe end of another size: a reducer);
+      # * part-way – the line so far is built, and goes on from its last
+      #   point as the new pipe (a reducer there), as drawn in one go.
+      def change_spec(new, view)
+        anchor = @menu
+        case @points.size
+        when 0
+          H.save_settings(new)
+          load_settings
+        when 1
+          raw = @start_raw || @points.first
+          H.save_settings(new)
+          @points = []
+          @start_link = nil
+          load_settings
+          start_run(raw)
+          set_anchor
+        else
+          last = @points.last
+          H.save_settings(new)
+          finish(view) # the line so far, as it was drawn
+          start_run(last)
+          set_anchor
+        end
+        @menu = anchor
+        SettingsDialog.refresh if defined?(SettingsDialog)
+        view.invalidate
+      end
+
+      # The line starts on an open end of a pipe (continue / reducer).
+      def open_end_start?
+        @start_link && %i[append reduce].include?(@start_link[:kind])
+      end
+
+      # What may go on that end (QuickMenu.endings), only before the line
+      # has a second point.
+      def menu_endings
+        return [] unless @points.size == 1 && open_end_start?
+
+        QuickMenu.endings(Builder.run_spec(@start_link[:run]))
+      end
+
+      def end_local
+        H.transform_mm(@start_link[:tr].inverse, @start_link[:point])
+      end
+
+      def end_part_here
+        return nil unless @points.size == 1 && open_end_start?
+
+        at = end_local
+        @start_link[:run].entities.find do |e|
+          H.instance?(e) && (s = e.get_attribute(H::DICT, 'end_part')) && Vec.dist(JSON.parse(s)['at'], at) <= 1.0
+        end
+      rescue StandardError
+        nil
+      end
+
+      # Cap / faucet / blind flange on the end the line started from (the
+      # line is dropped – nothing was drawn yet).
+      def put_end(key, view)
+        run = @start_link[:run]
+        Builder.add_end_part(@model, run, key, end_local, 0.0)
+        name = key == Builder::PARAM_CAP ? 'ฝาครอบ' : Refs.display_name(Refs.get(key)).split(' – ').first
+        reset_state
+        Sketchup.status_text = "ใส่#{name}ที่ปลาย #{run.name} แล้ว"
+        view.invalidate
+      end
+
+      def remove_end(view)
+        e = end_part_here or return
+        @model.start_operation('Plant Piping: Remove End Part', true)
+        e.erase!
+        @model.commit_operation
+        reset_state
+        view.invalidate
+      end
+
       # ---------- UI feedback ----------
 
       def update_vcb
@@ -768,7 +1110,8 @@ module ArtK
                end
         slope = gravity? ? " | ลาด #{@settings['slope_pct']}% (min #{Services.min_drain_slope_pct(@spec.od)}%)" : ''
         Sketchup.status_text = "#{mode}#{svc[:code]} #{@spec.size} #{@spec.material} #{@spec.rating}#{slope} | " \
-                               'คลิกจุด, พิมพ์ความยาว, ลูกศร=ล็อกแกน, ดับเบิลคลิก/Enter=จบ, Esc=ยกเลิก'
+                               'คลิกจุด, พิมพ์ความยาว, ลูกศร=ล็อกแกน, Tab/▾=เมนูท่อ (ชนิด ขนาด ฝาครอบ), ' \
+                               'ดับเบิลคลิก/Enter=จบ, Esc=ยกเลิก'
       end
 
       # Before the first click in BOP mode: is the pipe's underside going
@@ -789,7 +1132,7 @@ module ArtK
           tag = @settings['tag'].to_s.empty? ? '' : " · แท็ก #{@settings['tag']}"
           tag += ' · เส้น (ดราฟ)' if @settings['draft']
           tag += bop_note
-          txt = "#{@spec.size} #{@settings['service']} · #{@spec.material} #{@spec.rating}#{tag} – คลิกจุดเริ่ม (click start)"
+          txt = "#{@spec.size} #{@settings['service']} · #{@spec.material} #{@spec.rating}#{tag} – คลิกจุดเริ่ม · Tab = เมนูท่อ"
           view.draw_text(Geom::Point3d.new(sc.x + 18, sc.y + 18, 0), txt)
           return
         end

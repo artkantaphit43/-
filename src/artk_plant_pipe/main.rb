@@ -9,11 +9,11 @@ module ArtK
 
     # Pure engineering core (no SketchUp API – unit tested outside SketchUp)
     %w[vec catalog services fittings_data hydraulics network bom supports settings profile run_check clash
-       mesh valve_models hdpe parts meter_models refs data_format run_edit].each do |f|
+       mesh valve_models hdpe parts meter_models refs data_format run_edit cut_plan quick_menu].each do |f|
       require File.join(PLUGIN_ROOT, 'lib', f)
     end
     # SketchUp integration
-    %w[model_helpers bop_pick migrate builder ref_models ref_builder support_builder collector run_editor picker pipe_tool
+    %w[model_helpers bop_pick migrate builder ref_models ref_builder support_builder collector run_editor picker hud pipe_tool
        stretch_tool valve_tool support_tool reports library commands dialog ref_browser color_pick_tool api].each do |f|
       require File.join(PLUGIN_ROOT, 'su', f)
     end
@@ -49,7 +49,8 @@ module ArtK
     unless file_loaded?(__FILE__)
       cmds = {
         settings: command('Settings & Sizing / ตั้งค่า', 'เลือกระบบ วัสดุ ขนาด และคำนวณขนาดท่อ', 'settings') { SettingsDialog.show },
-        draw: command('Draw Pipe / วาดท่อ', 'วาดแนวท่อพร้อมข้องอ/Tee อัตโนมัติ', 'draw') { Commands.draw_pipe },
+        draw: command('Draw Pipe / วาดท่อ', 'วาดแนวท่อพร้อมข้องอ/Tee อัตโนมัติ – เมนูบนจอเลือกชนิด/ขนาด/ฝาครอบ, ' \
+                                            'กดค้างลากจุดท่อเพื่อย้าย', 'draw') { Commands.draw_pipe },
         to_draft: command('To Draft Lines / แปลงเป็นเส้น', 'ท่อที่เลือก (ไม่เลือก = ทั้งหมด) เป็นเส้นดราฟ – เบา แก้แนวเร็ว',
                           'to_draft') { Commands.set_draft(true) },
         to_model: command('To Pipe Model / แปลงเป็นโมเดลท่อ', 'เส้นที่เลือก (ไม่เลือก = ทั้งหมด) เป็นโมเดลท่อเต็ม – ไว้โชว์/ถอดวัสดุ',
@@ -67,7 +68,8 @@ module ArtK
         flow: command('Set Design Flow / กำหนดอัตราไหล', 'กำหนดอัตราการไหลออกแบบให้ท่อที่เลือก', 'flow') { Commands.set_design_flow },
         hydraulic: command('Hydraulic Check / ตรวจไฮดรอลิก', 'ตรวจความเร็ว แรงเสียดทาน ความลาด จุดสูง/ต่ำ', 'hydraulic') { Commands.hydraulic_report },
         clash: command('Clash Check / ตรวจการชนกัน', 'ตรวจระยะห่างระหว่างแนวท่อ (รวมฉนวน)', 'clash') { Commands.clash_check },
-        bom: command('Bill of Materials / ถอดวัสดุ', 'สรุปรายการวัสดุ ส่งออก CSV', 'bom') { Commands.bom },
+        bom: command('Bill of Materials / ถอดวัสดุ', 'รายการวัสดุ · ตารางตัดท่อ · ใบสรุปสั่งซื้อ – ส่งออก CSV',
+                     'bom') { Commands.bom },
         auto_support: command('Auto Supports / วางซัพพอร์ตอัตโนมัติ', 'วางซัพพอร์ตตามระยะห่างสูงสุดของท่อที่เลือก',
                               'auto_support') { Commands.auto_supports },
         support: command('Support Tool / วางซัพพอร์ต', 'คลิกบนท่อเพื่อวางซัพพอร์ต (Tab เปลี่ยนชนิด)',
