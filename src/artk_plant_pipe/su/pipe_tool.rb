@@ -32,6 +32,7 @@ module ArtK
       H = ModelHelpers
       LBUTTON = defined?(MK_LBUTTON) ? MK_LBUTTON : 1
       DELETE_KEY = defined?(VK_DELETE) ? VK_DELETE : 46
+      TAB_KEY = 9
       DRAG_PX = 6
 
       class << self
@@ -236,8 +237,7 @@ module ArtK
             @axis = Vec.unit(Vec.sub(@cursor, @points.last))
             @shift_lock = true
           end
-        when 9 # Tab: the menu (pipe kind / size / tag / pipe end)
-          toggle_menu(view)
+        when TAB_KEY then return true # the menu opens on key-up (onKeyUp)
         when 8 # Backspace
           @points.pop
           @start_link = nil if @points.empty?
@@ -250,7 +250,16 @@ module ArtK
         true
       end
 
+      # Tab acts on key-up: SketchUp on macOS sends tools no key-down for
+      # Tab, and SketchUp 2026 moves the focus out of the Measurements box
+      # on it – so the key-down is only swallowed.
       def onKeyUp(key, _repeat, _flags, view)
+        if key == TAB_KEY # the menu (pipe kind / size / tag / pipe end)
+          toggle_menu(view) unless @dragger
+          update_status
+          view.invalidate
+          return true
+        end
         @shift_down = false if key == CONSTRAIN_MODIFIER_KEY
         return false unless key == CONSTRAIN_MODIFIER_KEY && @shift_lock
 

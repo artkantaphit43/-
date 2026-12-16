@@ -736,12 +736,12 @@ class TestSteelSU < Minitest::Test
     tool = SS::PlaceTool.new('D')
     tool.activate
     view = @model.active_view
-    tool.onKeyDown(9, false, 0, view)
+    tool.onKeyUp(9, false, 0, view)
     assert_equal 'CL', tool.instance_variable_get(:@detail), 'C enlarged (2.5) next to C / D'
-    tool.onKeyDown(9, false, 0, view)
+    tool.onKeyUp(9, false, 0, view)
     assert_equal 'CH', tool.instance_variable_get(:@detail)
     assert_match(/แขวนท่อกลม/, Sketchup.status_text.to_s)
-    tool.onKeyDown(9, false, 0, view)
+    tool.onKeyUp(9, false, 0, view)
     assert_equal 'DH', tool.instance_variable_get(:@detail)
     d = SS::Dialog.payload
     assert_match(/ไม่มีพุก/, d[:types].find { |q| q[:key] == 'CH' }[:info])
@@ -793,7 +793,7 @@ class TestSteelSU < Minitest::Test
     refute_empty view.drawn
     tool.onLButtonDown(0, 10, 10, view)
     assert_equal 1, supports.size
-    tool.onKeyDown(9, false, 0, view)
+    tool.onKeyUp(9, false, 0, view)
     assert_equal 'C', SH.settings['detail']
     Sketchup::InputPoint.next_position = PH.to_pt([3100, 3000, Z])
     tool.onMouseMove(0, 10, 10, view) # nothing there

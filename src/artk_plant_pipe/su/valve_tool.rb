@@ -69,7 +69,14 @@ module ArtK
         UI.messagebox("Plant Piping: ใส่วาล์วไม่สำเร็จ (could not insert valve)\n#{e.message}")
       end
 
-      def onKeyDown(key, _repeat, _flags, view)
+      # Tab acts on key-up: SketchUp on macOS sends tools no key-down for
+      # Tab, and SketchUp 2026 moves the focus out of the Measurements box
+      # on it – so the key-down is only swallowed.
+      def onKeyDown(key, _repeat, _flags, _view)
+        key == 9
+      end
+
+      def onKeyUp(key, _repeat, _flags, view)
         return false unless key == 9 # Tab
 
         types = FittingsData.valve_types

@@ -1,9 +1,9 @@
 # Handoff – Plant Piping TH (SketchUp extension)
 
 Summary of the previous chat so a new session can continue. Repo `artkantaphit43/-`,
-branch `claude/sketchup-water-plumbing-plugin-d83v6f`, current version **1.22.0**
-(`dist/artk_plant_pipe-1.22.0.rbz`) + ปลั๊กอินแยก **Steel Supports TH 2.5.2**
-(`dist/artk_steel_support-2.5.2.rbz`, `src/artk_steel_support/`, docs/STEEL_SUPPORTS.md). Tests: `rake test` (400 runs, all green; ในเครื่อง cloud ไม่มีคำสั่ง rake → `ruby -Itest -e 'Dir["test/test_*.rb"].sort.each{|f| require "./"+f}'`).
+branch `claude/sketchup-water-plumbing-plugin-d83v6f`, current version **1.22.1**
+(`dist/artk_plant_pipe-1.22.1.rbz`) + ปลั๊กอินแยก **Steel Supports TH 2.5.3**
+(`dist/artk_steel_support-2.5.3.rbz`, `src/artk_steel_support/`, docs/STEEL_SUPPORTS.md). Tests: `rake test` (401 runs, all green; ในเครื่อง cloud ไม่มีคำสั่ง rake → `ruby -Itest -e 'Dir["test/test_*.rb"].sort.each{|f| require "./"+f}'`).
 
 **1.11.0 รวมทุก branch ของปลั๊กอินนี้ไว้ที่ branch นี้แล้ว** (งานจากแชตอื่นที่แยกออกจาก 1.6.0):
 **1.6.1** (`dist/artk_plant_pipe-1.6.1.rbz`, branch `claude/sketchup-pipe-end-center-fm0hq9`) = 1.6.0 + ปลายท่อเปิดมีกลุ่ม
@@ -323,6 +323,7 @@ piping (GI/เหล็ก), FITTING_PVC, Schedule_40, VALVEDATABASE, water mete
 ## โครงสร้างโค้ด
 `src/artk_plant_pipe/lib` (Ruby ล้วน, ทดสอบได้), `su/` (SketchUp: builder, ref_builder, ref_models,
 ref_browser, pipe_tool …), `ui/` (settings.html, library.html), `test/` (minitest + su_stub), `tools/`.
+- **Plant Piping 1.22.1 / Steel Supports 2.5.3 – ปุ่ม Tab ทำงานตอนปล่อยปุ่ม** (ผู้ใช้: "กด tab ไม่เห็นขึ้นมา"): SketchUp บน macOS ไม่ส่ง key-down ของ Tab ให้ tool (ส่งแค่ key-up) และ SketchUp 2026 ย้ายโฟกัสออกจากช่อง Measurements ตอนกด Tab → ทุก tool ที่ใช้ Tab (PipeTool เมนูท่อ, SupportTool, ValveTool, Steel PlaceTool) ทำงานใน `onKeyUp` และ `onKeyDown` แค่กลืน Tab (คืน true) – Windows ได้ทั้งสองครั้งแต่ทำครั้งเดียว · test `test_tab_works_on_key_up_and_only_once`
 - **Plant Piping 1.22.0 – เมนูบนจอ ลากแก้ ตารางตัดท่อ** (ผู้ใช้ส่งคลิป "Pipe Generator" ของเพจ Sketchup HOME: "อยากให้ปรับปลั๊กอินเป็นแบบนี้ แต่เหลือหน้าแคทตาล็อกไว้ให้ด้วย"):
   - `lib/quick_menu.rb` (QuickMenu: layout + hit test ล้วน) + `su/hud.rb` (Hud วาด, Gizmo ลูกศรแกน) – แถบมุมซ้ายบนใน Draw Pipe
     (ชนิด·ขนาด, 45°, ท้องท่อ, ดราฟ, ตั้งค่า, คลังอุปกรณ์ = RefBrowser คงไว้, ถอดวัสดุ) + เมนูข้างจุด (Tab / ▾):

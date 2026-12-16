@@ -10,7 +10,7 @@ module ArtK
   end
 end
 %w[model_helpers bop_pick migrate builder ref_models ref_builder support_builder collector run_editor picker reports
-   library commands dialog ref_browser hud pipe_tool].each do |f|
+   library commands dialog ref_browser hud pipe_tool valve_tool support_tool].each do |f|
   require File.expand_path("../src/artk_plant_pipe/su/#{f}", __dir__)
 end
 
@@ -138,7 +138,7 @@ class TestQuickMenu < Minitest::Test
                   'snap45' => true)
     click(t, [0, 0, 3000])
     click(t, [4000, 0, 3000])
-    t.onKeyDown(9, 0, 0, @view) # Tab opens the menu at the point
+    t.onKeyUp(9, 0, 0, @view) # Tab opens the menu at the point
     assert(buttons(t).any? { |b| b.kind == :panel })
     press(t, :size, '1"')
     click(t, [7000, 0, 3000])
@@ -178,7 +178,7 @@ class TestQuickMenu < Minitest::Test
     t.onReturn(@view)
     run = runs.first
     click(t, [3000, 0, 1000])
-    t.onKeyDown(9, 0, 0, @view)
+    t.onKeyUp(9, 0, 0, @view)
     labels = buttons(t).select { |b| b.id[0] == :ending }.map(&:label)
     assert_equal %w[ฝาครอบ ก๊อกน้ำ], labels
     press(t, :ending, 'pp:cap')
@@ -196,7 +196,7 @@ class TestQuickMenu < Minitest::Test
 
     # the faucet replaces it (one part per end), "ถอดออก" takes it off
     click(t, [3000, 0, 1000])
-    t.onKeyDown(9, 0, 0, @view)
+    t.onKeyUp(9, 0, 0, @view)
     tap = button(t, :ending, QuickMenu.endings(Builder.run_spec(run))[1][1])
     t.onMouseMove(0, *tap.center, @view)
     t.onLButtonDown(0, *tap.center, @view)
@@ -204,7 +204,7 @@ class TestQuickMenu < Minitest::Test
     assert_equal 1, parts.size
     assert_equal 'faucet', parts.first.get_attribute(H::DICT, 'ref_type') || JSON.parse(parts.first.get_attribute(H::DICT, 'end_part'))['key'][/faucet/]
     click(t, [3000, 0, 1000])
-    t.onKeyDown(9, 0, 0, @view)
+    t.onKeyUp(9, 0, 0, @view)
     press(t, :unend)
     assert_equal 0, run.entities.count { |e| e.get_attribute(H::DICT, 'end_part') }
   end
@@ -215,7 +215,7 @@ class TestQuickMenu < Minitest::Test
     click(t, [2000, 0, 1000])
     t.onReturn(@view)
     click(t, [2000, 0, 1000])
-    t.onKeyDown(9, 0, 0, @view)
+    t.onKeyUp(9, 0, 0, @view)
     press(t, :ending, 'piping:gi_thrd/cap/-/1"')
     rec = JSON.parse(runs.first.entities.find { |e| e.get_attribute(H::DICT, 'end_part') }.get_attribute(H::DICT, 'end_part'))
     assert_equal 'piping:gi_thrd/cap/-/1"', rec['key']
@@ -237,7 +237,7 @@ class TestQuickMenu < Minitest::Test
   def test_menu_clicks_never_draw_or_finish
     t = tool_with('service' => 'CW', 'catalog' => 'PVC_TIS17', 'rating' => 'Class 13.5', 'size' => '1"')
     click(t, [0, 0, 0])
-    t.onKeyDown(9, 0, 0, @view)
+    t.onKeyUp(9, 0, 0, @view)
     b = button(t, :size, '1"')
     t.onMouseMove(0, *b.center, @view)
     t.onLButtonDown(0, *b.center, @view)
@@ -252,11 +252,34 @@ class TestQuickMenu < Minitest::Test
     assert_empty buttons(t).select { |x| x.kind == :panel }
     assert_equal 1, t.instance_variable_get(:@points).size
     # a click in the model goes on drawing (and closes the menu)
-    t.onKeyDown(9, 0, 0, @view)
+    t.onKeyUp(9, 0, 0, @view)
     click(t, [3000, 0, 0])
     assert_empty buttons(t).select { |x| x.kind == :panel }
     t.onReturn(@view)
     assert_equal 1, runs.size
+  end
+
+  # SketchUp on macOS sends no key-down for Tab; Windows sends both.
+  # Tab acts once, on key-up, and its key-down is swallowed.
+  def test_tab_works_on_key_up_and_only_once
+    t = tool_with('service' => 'CW', 'catalog' => 'PVC_TIS17', 'size' => '1"')
+    assert_equal true, t.onKeyDown(9, 0, 0, @view)
+    refute(buttons(t).any? { |b| b.kind == :panel }, 'key-down alone does nothing')
+    t.onKeyUp(9, 0, 0, @view)
+    assert(buttons(t).any? { |b| b.kind == :panel }, 'key-up opens the menu')
+    t.onKeyDown(9, 0, 0, @view)
+    t.onKeyUp(9, 0, 0, @view)
+    refute(buttons(t).any? { |b| b.kind == :panel }, 'a full press toggles it once')
+
+    H.save_settings(H.load_settings.merge('valve_type' => 'gate', 'support_type' => 'clevis'))
+    [[ValveTool.new, 'gate'], [SupportTool.new, 'clevis']].each do |tool, first|
+      tool.activate
+      assert_equal true, tool.onKeyDown(9, 0, 0, @view)
+      assert_equal first, tool.instance_variable_get(:@type)
+      assert_equal true, tool.onKeyUp(9, 0, 0, @view)
+      refute_equal first, tool.instance_variable_get(:@type)
+      assert_equal false, tool.onKeyDown(65, 0, 0, @view)
+    end
   end
 
   def test_draw_shows_the_bar

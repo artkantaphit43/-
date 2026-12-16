@@ -92,7 +92,14 @@ module ArtK
         onLButtonDown(0, 0, 0, view)
       end
 
-      def onKeyDown(key, _repeat, _flags, view)
+      # Tab acts on key-up: SketchUp on macOS sends tools no key-down for
+      # Tab, and SketchUp 2026 moves the focus out of the Measurements box
+      # on it – so the key-down is only swallowed.
+      def onKeyDown(key, _repeat, _flags, _view)
+        key == 9
+      end
+
+      def onKeyUp(key, _repeat, _flags, view)
         return false unless key == 9 # Tab
 
         @detail = DETAILS[(DETAILS.index(@detail) + 1) % DETAILS.size]
